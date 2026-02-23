@@ -6,8 +6,10 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.ktx.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.ktx.Firebase
 import com.project.safety.databinding.ActivityLoginBinding
+import com.project.safety.utils.Constants
 import com.project.safety.utils.SharedPrefManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -19,6 +21,7 @@ class LoginActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityLoginBinding
     private lateinit var auth: FirebaseAuth
+    private lateinit var db: FirebaseFirestore
     private lateinit var sharedPref: SharedPrefManager
     private lateinit var executor: Executor
     private lateinit var biometricPrompt: BiometricPrompt
@@ -30,6 +33,7 @@ class LoginActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         auth = Firebase.auth
+        db = FirebaseFirestore.getInstance()
         sharedPref = SharedPrefManager.getInstance(this)
         
         setupBiometric()
@@ -89,7 +93,11 @@ class LoginActivity : AppCompatActivity() {
                     user?.let {
                         sharedPref.setLoggedIn(true)
                         sharedPref.saveAuthToken(user.uid)
+                        sharedPref.saveFirebaseUserId(user.uid)
                         sharedPref.saveUserEmail(email) // Save email for biometric login
+                        
+                        // Fetch and save user profile from Firestore
+                        fetchUserProfileFromFirestore(user.uid, email)
 
                         Toast.makeText(this, "Login successful", Toast.LENGTH_SHORT).show()
                         startActivity(Intent(this, MainActivity::class.java))
@@ -201,9 +209,64 @@ class LoginActivity : AppCompatActivity() {
             sharedPref.saveAuthToken("demo_user_123")
             sharedPref.saveUserEmail("demo@test.com")
             
+            // Save demo user profile
+            val demoProfile = com.project.safety.models.UserProfile(
+                name = "Demo User",
+                email = "demo@test.com",
+                phone = "1234567890"
+            )
+            sharedPref.saveUserProfile(demoProfile)
+            
             Toast.makeText(this, "Demo Login Successful!", Toast.LENGTH_SHORT).show()
             startActivity(Intent(this, MainActivity::class.java))
             finish()
         }, 1000)
+    }
+    
+    private fun fetchUserProfileFromFirestore(uid: String, email: String) {
+        db.collection(Constants.COLLECTION_USERS)
+            .document(uid)
+            .get()
+            .addOnSuccessListener { document ->
+                if (document.exists()) {
+                    val firestoreUser = document.toObject(com.project.safety.models.User::class.java)
+                    firestoreUser?.let { user ->
+                        // Save user profile to local storage
+                        val userProfile = com.project.safety.models.UserProfile(
+                            name = user.name,
+                            email = user.email,
+                            phone = user.phone,
+                            bloodGroup = user.bloodGroup,
+                            city = user.city,
+                            age = user.age,
+                            nativeLocation = user.nativeLocation,
+                            fatherName = user.fatherName,
+                            motherName = user.motherName,
+                            occupation = user.occupation,
+                            medicalConditions = user.medicalConditions,
+                            photoUrl = user.profilePhotoUrl
+                        )
+                        sharedPref.saveUserProfile(userProfile)
+                    }
+                } else {
+                    // If no profile exists, create basic profile
+                    val basicProfile = com.project.safety.models.UserProfile(
+                        name = auth.currentUser?.displayName ?: "",
+                        email = email,
+                        phone = ""
+                    )
+                    sharedPref.saveUserProfile(basicProfile)
+                }
+            }
+            .addOnFailureListener { e ->
+                android.util.Log.e("LoginActivity", "Failed to fetch profile: ${e.message}")
+                // Save basic profile as fallback
+                val basicProfile = com.project.safety.models.UserProfile(
+                    name = auth.currentUser?.displayName ?: "",
+                    email = email,
+                    phone = ""
+                )
+                sharedPref.saveUserProfile(basicProfile)
+            }
     }
 }

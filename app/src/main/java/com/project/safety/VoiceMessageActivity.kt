@@ -291,74 +291,109 @@ class VoiceMessageActivity : AppCompatActivity() {
         binding.btnSendToContacts.isEnabled = false
 
         try {
-            // Verify file exists and has content
-            if (audioFile!!.length() == 0L) {
+            // Get emergency contacts
+            val contacts = sharedPref.getEmergencyContacts()
+
+            if (contacts.isEmpty()) {
                 binding.progressBar.visibility = android.view.View.GONE
                 binding.btnSendToContacts.isEnabled = true
-                Toast.makeText(this, "Recording file is empty", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "No emergency contacts found. Please add emergency contacts first.", Toast.LENGTH_LONG).show()
                 return
             }
 
-            // Upload to Firebase Storage with improved error handling
+            // Create comprehensive emergency message with location and timestamp
             val timestamp = System.currentTimeMillis()
-            val fileName = "emergency_voice_${timestamp}.mp3"
+            val dateFormat = java.text.SimpleDateFormat("MMM dd, yyyy hh:mm a", java.util.Locale.getDefault())
+            val formattedTime = dateFormat.format(java.util.Date(timestamp))
             
-            try {
-                // Get storage reference - use default bucket
-                val storageRef = storage.reference
-                val audioRef = storageRef.child("emergency_voice/$fileName")
-                val fileUri = Uri.fromFile(audioFile)
+            val message = buildString {
+                append("🚨 EMERGENCY VOICE ALERT 🚨\n\n")
+                append("🎤 Voice recording saved (${recordingTime}s)\n\n")
                 
-                android.util.Log.d("VoiceUpload", "Starting upload: ${audioFile!!.absolutePath}")
-                android.util.Log.d("VoiceUpload", "File size: ${audioFile!!.length()} bytes")
-                android.util.Log.d("VoiceUpload", "Storage path: emergency_voice/$fileName")
+                // Add location information if available
+                if (locationLink != null) {
+                    append("📍 Location:\n")
+                    if (currentAddress != null) {
+                        append("$currentAddress\n")
+                    }
+                    append("Google Maps: $locationLink\n\n")
+                } else {
+                    append("📍 Location: Unavailable\n\n")
+                }
                 
-                audioRef.putFile(fileUri)
-                    .addOnProgressListener { taskSnapshot ->
-                        val progress = (100.0 * taskSnapshot.bytesTransferred / taskSnapshot.totalByteCount).toInt()
-                        binding.tvStatus.text = "Uploading... $progress%"
-                        android.util.Log.d("VoiceUpload", "Upload progress: $progress%")
-                    }
-                    .addOnSuccessListener { taskSnapshot ->
-                        android.util.Log.d("VoiceUpload", "Upload successful, getting download URL")
-                        audioRef.downloadUrl.addOnSuccessListener { uri ->
-                            val audioUrl = uri.toString()
-                            android.util.Log.d("VoiceUpload", "Download URL: $audioUrl")
-                            sendVoiceMessageToContacts(audioUrl)
-                        }.addOnFailureListener { e ->
-                            binding.progressBar.visibility = android.view.View.GONE
-                            binding.btnSendToContacts.isEnabled = true
-                            android.util.Log.e("VoiceUpload", "Failed to get download URL", e)
-                            Toast.makeText(this, "Failed to get download URL: ${e.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                    .addOnFailureListener { e ->
-                        binding.progressBar.visibility = android.view.View.GONE
-                        binding.btnSendToContacts.isEnabled = true
-                        android.util.Log.e("VoiceUpload", "Upload failed", e)
-                        
-                        val errorMsg = when {
-                            e.message?.contains("does not exist") == true -> 
-                                "Firebase Storage not configured. Please check Firebase console and ensure Storage is enabled."
-                            e.message?.contains("permission") == true -> 
-                                "Permission denied. Please check Firebase Storage rules."
-                            e.message?.contains("network") == true -> 
-                                "Network error. Please check your internet connection."
-                            else -> "Upload failed: ${e.message}"
-                        }
-                        
-                        Toast.makeText(this, errorMsg, Toast.LENGTH_LONG).show()
-                    }
-            } catch (e: Exception) {
-                binding.progressBar.visibility = android.view.View.GONE
-                binding.btnSendToContacts.isEnabled = true
-                android.util.Log.e("VoiceUpload", "Exception during upload", e)
-                Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+                append("🕐 Time: $formattedTime\n\n")
+                append("Sent from Women Safety App")
+            }
+
+            // Send via SMS to all emergency contacts
+            val smsManager = android.telephony.SmsManager.getDefault()
+            var successCount = 0
+            var failCount = 0
+
+            for (contact in contacts) {
+                try {
+                    // Split message if too long
+                    val parts = smsManager.divideMessage(message)
+                    smsManager.sendMultipartTextMessage(
+                        contact.number,
+                        null,
+                        parts,
+                        null,
+                        null
+                    )
+                    successCount++
+                } catch (e: Exception) {
+                    failCount++
+                    e.printStackTrace()
+                }
+            }
+
+            binding.progressBar.visibility = android.view.View.GONE
+            binding.btnSendToContacts.isEnabled = true
+
+            if (successCount > 0) {
+                Toast.makeText(
+                    this,
+                    "✅ Emergency alert sent to $successCount contact(s)" + 
+                    if (failCount > 0) "\n⚠️ Failed to send to $failCount contact(s)" else "",
+                    Toast.LENGTH_LONG
+                ).show()
+                
+                // Offer to share the voice recording file
+                shareVoiceRecording()
+            } else {
+                Toast.makeText(this, "❌ Failed to send messages. Please check SMS permissions.", Toast.LENGTH_LONG).show()
             }
         } catch (e: Exception) {
             binding.progressBar.visibility = android.view.View.GONE
             binding.btnSendToContacts.isEnabled = true
             Toast.makeText(this, "Failed to upload: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun shareVoiceRecording() {
+        audioFile?.let { file ->
+            try {
+                // Use FileProvider to share the audio file
+                val fileUri = androidx.core.content.FileProvider.getUriForFile(
+                    this,
+                    "${applicationContext.packageName}.fileprovider",
+                    file
+                )
+
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "audio/*"
+                    putExtra(Intent.EXTRA_STREAM, fileUri)
+                    putExtra(Intent.EXTRA_SUBJECT, "🚨 Emergency Voice Recording")
+                    putExtra(Intent.EXTRA_TEXT, "Emergency voice recording from Women Safety App")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+
+                startActivity(Intent.createChooser(shareIntent, "Share voice recording with emergency contacts"))
+            } catch (e: Exception) {
+                android.util.Log.e("VoiceShare", "Failed to share recording", e)
+                Toast.makeText(this, "Voice recording saved at: ${file.absolutePath}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 

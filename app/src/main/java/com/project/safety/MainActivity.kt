@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -18,6 +20,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var sharedPref: SharedPrefManager
+    private val handler = Handler(Looper.getMainLooper())
 
     // SOS Triple Tap Variables
     private var sosClickCount = 0
@@ -68,11 +71,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupClickListeners() {
-        // SOS Button
-        // SOS Button
+        // SOS Button - Triple tap for random contact, single tap for primary contact
         binding.btnSOS.setOnClickListener {
             handleSOSClick()
-            activateSOS() // Keep existing functionality as per plan
         }
 
         // Profile Dashboard
@@ -137,31 +138,75 @@ class MainActivity : AppCompatActivity() {
         sosClickCount++
         sosLastClickTime = currentTime
 
-        if (sosClickCount == 3) {
-            sosClickCount = 0 // Reset after successful trigger
-            callEmergencyContact()
+        when (sosClickCount) {
+            1 -> {
+                // Wait to see if user will tap more times
+                handler.postDelayed({
+                    if (sosClickCount == 1) {
+                        // Single tap - call primary contact
+                        callPrimaryEmergencyContact()
+                        sosClickCount = 0
+                    }
+                }, CLICK_TIME_INTERVAL)
+            }
+            3 -> {
+                // Triple tap - call random contact
+                sosClickCount = 0
+                callRandomEmergencyContact()
+            }
         }
     }
 
-    private fun callEmergencyContact() {
+    private fun callPrimaryEmergencyContact() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, "Call permission required for emergency calls", Toast.LENGTH_SHORT).show()
-            // Optionally request permission here, but usually best to request in advance
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CALL_PHONE), Constants.PERMISSION_REQUEST_CODE)
+            return
+        }
+
+        val contacts = sharedPref.getEmergencyContacts()
+        if (contacts.isEmpty()) {
+            Toast.makeText(this, "No emergency contacts found. Please add one.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        // Find primary contact or use first contact
+        val primaryContact = contacts.firstOrNull { it.isPrimary } ?: contacts[0]
+        val phoneNumber = primaryContact.number
+
+        if (phoneNumber.isNotEmpty()) {
+            try {
+                val intent = Intent(Intent.ACTION_CALL)
+                intent.data = android.net.Uri.parse("tel:$phoneNumber")
+                startActivity(intent)
+                Toast.makeText(this, "📞 Calling Primary Contact: ${primaryContact.name}", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Failed to make call: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(this, "Primary contact has no phone number", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun callRandomEmergencyContact() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            Toast.makeText(this, "Call permission required for emergency calls", Toast.LENGTH_SHORT).show()
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CALL_PHONE), Constants.PERMISSION_REQUEST_CODE)
             return
         }
 
         val contacts = sharedPref.getEmergencyContacts()
         if (contacts.isNotEmpty()) {
-            val contact = contacts[0]
-            val phoneNumber = contact.number
+            // Randomly select an emergency contact
+            val randomContact = contacts.random()
+            val phoneNumber = randomContact.number
 
             if (phoneNumber.isNotEmpty()) {
                 try {
                     val intent = Intent(Intent.ACTION_CALL)
                     intent.data = android.net.Uri.parse("tel:$phoneNumber")
                     startActivity(intent)
-                    Toast.makeText(this, "Calling Emergency Contact: ${contact.name}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "🚨 Emergency Call to: ${randomContact.name}", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(this, "Failed to make call: ${e.message}", Toast.LENGTH_SHORT).show()
                 }

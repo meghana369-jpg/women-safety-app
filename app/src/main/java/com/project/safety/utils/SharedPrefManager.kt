@@ -70,6 +70,15 @@ class SharedPrefManager private constructor(context: Context) {
         return if (json != null) gson.fromJson(json, UserProfile::class.java) else null
     }
 
+    // ==================== PROFILE IMAGE ====================
+    fun saveProfileImagePath(path: String) {
+        sharedPreferences.edit().putString("KEY_PROFILE_IMAGE_PATH", path).apply()
+    }
+
+    fun getProfileImagePath(): String? {
+        return sharedPreferences.getString("KEY_PROFILE_IMAGE_PATH", null)
+    }
+
     // ==================== EMERGENCY CONTACTS ====================
     fun saveEmergencyContacts(contacts: List<EmergencyContact>) {
         val json = gson.toJson(contacts)

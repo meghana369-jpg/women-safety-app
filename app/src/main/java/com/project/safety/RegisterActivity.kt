@@ -198,8 +198,19 @@ class RegisterActivity : AppCompatActivity() {
             // Save to shared preferences
             sharedPref.setLoggedIn(true)
             sharedPref.saveAuthToken(uid)
+            sharedPref.saveFirebaseUserId(uid)
             // Save email for biometric login
             sharedPref.saveUserEmail(email)
+            
+            // Save basic user profile to local storage
+            val name = binding.etName.text.toString().trim()
+            val phone = binding.etPhone.text.toString().trim()
+            val userProfile = com.project.safety.models.UserProfile(
+                name = name,
+                email = email,
+                phone = phone
+            )
+            sharedPref.saveUserProfile(userProfile)
 
             Toast.makeText(this, "Registration successful!", Toast.LENGTH_SHORT).show()
 
@@ -222,6 +233,14 @@ class RegisterActivity : AppCompatActivity() {
             sharedPref.setLoggedIn(true)
             sharedPref.saveAuthToken("demo_user_${System.currentTimeMillis()}")
             sharedPref.saveUserEmail(email)
+            
+            // Save demo user profile to local storage
+            val userProfile = com.project.safety.models.UserProfile(
+                name = name,
+                email = email,
+                phone = phone
+            )
+            sharedPref.saveUserProfile(userProfile)
             
             Toast.makeText(
                 this,

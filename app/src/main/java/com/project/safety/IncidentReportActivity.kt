@@ -173,6 +173,12 @@ class IncidentReportActivity : AppCompatActivity() {
             return
         }
 
+        // Check SMS permission
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 201)
+            return
+        }
+
         binding.progressBar.visibility = android.view.View.VISIBLE
         binding.btnSubmitReport.isEnabled = false
 
@@ -180,6 +186,9 @@ class IncidentReportActivity : AppCompatActivity() {
         val lastLocation = sharedPref.getLastKnownLocation()
         val latitude = lastLocation?.split(",")?.get(0)?.toDoubleOrNull()
         val longitude = lastLocation?.split(",")?.get(1)?.toDoubleOrNull()
+        val locationLink = if (latitude != null && longitude != null) {
+            "https://maps.google.com/?q=$latitude,$longitude"
+        } else null
 
         val incidentData = hashMapOf<String, Any>(
             "type" to incidentType,
@@ -193,85 +202,138 @@ class IncidentReportActivity : AppCompatActivity() {
         )
 
         // Add reporter info if not anonymous
+        var reporterName = "Anonymous"
+        var reporterPhone = ""
         if (!isAnonymous) {
-            val reporterName = binding.etReporterName.text.toString().trim()
-            val reporterPhone = binding.etReporterPhone.text.toString().trim()
+            reporterName = binding.etReporterName.text.toString().trim()
+            reporterPhone = binding.etReporterPhone.text.toString().trim()
 
             incidentData["reporterName"] = reporterName
             incidentData["reporterPhone"] = reporterPhone
         }
 
-        // Upload evidence files
-        val uploadTasks = mutableListOf<com.google.android.gms.tasks.Task<Uri>>()
+        // Save to Firestore (if available)
+        saveIncidentToFirestore(incidentData)
 
-        selectedImageUri?.let { uri ->
-            val imageRef = storage.reference.child("incidents/images/${System.currentTimeMillis()}.jpg")
-            uploadTasks.add(imageRef.putFile(uri).continueWithTask { task ->
-                if (task.isSuccessful) {
-                    task.result?.storage?.downloadUrl
-                } else {
-                    throw task.exception ?: Exception("Upload failed")
-                }
-            })
+        // Send SMS to PRIMARY emergency contact only
+        sendReportToPrimaryContact(incidentType, location, description, reporterName, reporterPhone, locationLink)
+    }
+
+    private fun sendReportToPrimaryContact(incidentType: String, location: String, description: String, reporterName: String, reporterPhone: String, locationLink: String?) {
+        val contacts = sharedPref.getEmergencyContacts()
+
+        if (contacts.isEmpty()) {
+            binding.progressBar.visibility = android.view.View.GONE
+            binding.btnSubmitReport.isEnabled = true
+            Toast.makeText(this, "No emergency contacts found.", Toast.LENGTH_SHORT).show()
+            return
         }
 
-        selectedAudioUri?.let { uri ->
-            val audioRef = storage.reference.child("incidents/audio/${System.currentTimeMillis()}.mp3")
-            uploadTasks.add(audioRef.putFile(uri).continueWithTask { task ->
-                if (task.isSuccessful) {
-                    task.result?.storage?.downloadUrl
-                } else {
-                    throw task.exception ?: Exception("Upload failed")
-                }
-            })
+        // Find primary contact or use first contact
+        val primaryContact = contacts.firstOrNull { it.isPrimary } ?: contacts[0]
+
+        // Create comprehensive incident report message
+        val timestamp = System.currentTimeMillis()
+        val dateFormat = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.getDefault())
+        val formattedTime = dateFormat.format(Date(timestamp))
+
+        val message = buildString {
+            append("🚨 INCIDENT REPORT 🚨\n\n")
+            append("📋 Type: $incidentType\n\n")
+            append("📍 Location: $location\n")
+            if (locationLink != null) {
+                append("Google Maps: $locationLink\n")
+            }
+            append("\n📝 Description:\n$description\n\n")
+            append("👤 Reporter: $reporterName\n")
+            if (reporterPhone.isNotEmpty()) {
+                append("📞 Phone: $reporterPhone\n")
+            }
+            append("\n🕐 Time: $formattedTime\n\n")
+            
+            // Add evidence info
+            val evidenceCount = listOfNotNull(selectedImageUri, selectedAudioUri, selectedVideoUri).size
+            if (evidenceCount > 0) {
+                append("📎 Evidence: $evidenceCount file(s) attached\n")
+            }
+            
+            append("\nSent from Women Safety App")
         }
 
-        selectedVideoUri?.let { uri ->
-            val videoRef = storage.reference.child("incidents/video/${System.currentTimeMillis()}.mp4")
-            uploadTasks.add(videoRef.putFile(uri).continueWithTask { task ->
-                if (task.isSuccessful) {
-                    task.result?.storage?.downloadUrl
-                } else {
-                    throw task.exception ?: Exception("Upload failed")
-                }
-            })
+        // Send via SMS
+        try {
+            val smsManager = android.telephony.SmsManager.getDefault()
+            val parts = smsManager.divideMessage(message)
+            smsManager.sendMultipartTextMessage(
+                primaryContact.number,
+                null,
+                parts,
+                null,
+                null
+            )
+
+            binding.progressBar.visibility = android.view.View.GONE
+            binding.btnSubmitReport.isEnabled = true
+
+            Toast.makeText(
+                this,
+                "✅ Incident report sent to ${primaryContact.name}\n📧 Check SMS for details",
+                Toast.LENGTH_LONG
+            ).show()
+
+            // Offer to share evidence files if available
+            if (selectedImageUri != null || selectedAudioUri != null || selectedVideoUri != null) {
+                shareEvidenceFiles()
+            } else {
+                finish()
+            }
+        } catch (e: Exception) {
+            binding.progressBar.visibility = android.view.View.GONE
+            binding.btnSubmitReport.isEnabled = true
+            Toast.makeText(this, "Failed to send report: ${e.message}", Toast.LENGTH_LONG).show()
+            e.printStackTrace()
         }
+    }
 
-        if (uploadTasks.isNotEmpty()) {
-            Toast.makeText(this, "Uploading evidence files...", Toast.LENGTH_SHORT).show()
-            com.google.android.gms.tasks.Tasks.whenAllSuccess<Uri>(uploadTasks)
-                .addOnSuccessListener { uris ->
-                    val evidenceUrls = ArrayList(uris.map { it.toString() })
-                    incidentData["evidenceUrls"] = evidenceUrls
+    private fun shareEvidenceFiles() {
+        try {
+            val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                val uris = ArrayList<Uri>()
+                selectedImageUri?.let { uris.add(it) }
+                selectedAudioUri?.let { uris.add(it) }
+                selectedVideoUri?.let { uris.add(it) }
+                
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_SUBJECT, "🚨 Incident Evidence Files")
+                putExtra(Intent.EXTRA_TEXT, "Evidence files from incident report")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
 
-                    saveIncidentToFirestore(incidentData)
-                }
-                .addOnFailureListener { e ->
-                    binding.progressBar.visibility = android.view.View.GONE
-                    binding.btnSubmitReport.isEnabled = true
-                    Toast.makeText(this, "Failed to upload evidence: ${e.message}\n\nSubmitting without evidence...", Toast.LENGTH_LONG).show()
-                    // Try to submit without evidence
-                    saveIncidentToFirestore(incidentData)
-                }
-        } else {
-            saveIncidentToFirestore(incidentData)
+            startActivity(Intent.createChooser(shareIntent, "Share evidence with primary contact"))
+            finish()
+        } catch (e: Exception) {
+            android.util.Log.e("IncidentReport", "Failed to share evidence", e)
+            Toast.makeText(this, "Evidence files saved locally", Toast.LENGTH_SHORT).show()
+            finish()
         }
     }
 
     private fun saveIncidentToFirestore(incidentData: HashMap<String, Any>) {
-        db.collection(Constants.COLLECTION_INCIDENTS)
-            .add(incidentData)
-            .addOnSuccessListener {
-                binding.progressBar.visibility = android.view.View.GONE
-                binding.btnSubmitReport.isEnabled = true
-                Toast.makeText(this, "Incident reported successfully", Toast.LENGTH_SHORT).show()
-                finish()
-            }
-            .addOnFailureListener { e ->
-                binding.progressBar.visibility = android.view.View.GONE
-                binding.btnSubmitReport.isEnabled = true
-                Toast.makeText(this, "Failed to report incident: ${e.message}", Toast.LENGTH_LONG).show()
-            }
+        // Save to Firestore for record keeping (optional)
+        try {
+            db.collection(Constants.COLLECTION_INCIDENTS)
+                .add(incidentData)
+                .addOnSuccessListener {
+                    android.util.Log.d("IncidentReport", "Incident saved to Firestore")
+                }
+                .addOnFailureListener { e ->
+                    android.util.Log.e("IncidentReport", "Failed to save to Firestore: ${e.message}")
+                    // Don't show error to user, continue with SMS sending
+                }
+        } catch (e: Exception) {
+            android.util.Log.e("IncidentReport", "Firestore exception: ${e.message}")
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

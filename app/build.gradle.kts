@@ -5,7 +5,8 @@ plugins {
 }
 
 android {
-    namespace = "com.project.safety"
+    namespace = "com.project.safety" +
+            ""
     compileSdk = 34
 
     defaultConfig {

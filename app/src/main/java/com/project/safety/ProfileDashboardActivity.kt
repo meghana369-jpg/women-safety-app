@@ -1,9 +1,19 @@
 package com.project.safety
 
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.ktx.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -12,6 +22,8 @@ import com.project.safety.databinding.ActivityProfileDashboardBinding
 import com.project.safety.models.UserProfile
 import com.project.safety.utils.Constants
 import com.project.safety.utils.SharedPrefManager
+import java.io.File
+import java.io.FileOutputStream
 
 class ProfileDashboardActivity : AppCompatActivity() {
 
@@ -20,6 +32,12 @@ class ProfileDashboardActivity : AppCompatActivity() {
     private lateinit var db: FirebaseFirestore
     private lateinit var sharedPref: SharedPrefManager
     private var isEditMode = false
+    private var selectedImageUri: Uri? = null
+    private var currentPhotoPath: String? = null
+
+    private val CAMERA_REQUEST = 100
+    private val GALLERY_REQUEST = 101
+    private val CAMERA_PERMISSION_CODE = 102
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,7 +49,48 @@ class ProfileDashboardActivity : AppCompatActivity() {
         sharedPref = SharedPrefManager.getInstance(this)
 
         setupClickListeners()
+        setupDefaultProfileImage()
+        loadProfileImage()
+        loadUserName()  // Load user name first
         fetchUserData()
+    }
+
+    private fun loadUserName() {
+        // First try to get from local storage
+        val profile = sharedPref.getUserProfile()
+        if (profile != null && profile.name.isNotEmpty()) {
+            binding.tvHeaderName.text = profile.name
+            if (profile.email.isNotEmpty()) {
+                binding.tvHeaderEmail.text = profile.email
+            }
+            return
+        }
+        
+        // Try to get from Firebase Auth
+        val user = auth.currentUser
+        if (user != null) {
+            val displayName = user.displayName
+            val email = user.email
+            
+            if (!displayName.isNullOrEmpty()) {
+                binding.tvHeaderName.text = displayName
+            }
+            if (!email.isNullOrEmpty()) {
+                binding.tvHeaderEmail.text = email
+            }
+            
+            // If we got name from auth, return
+            if (!displayName.isNullOrEmpty()) {
+                return
+            }
+        }
+        
+        // Last resort: Use email prefix as name if available
+        if (user?.email != null) {
+            val emailPrefix = user.email!!.substringBefore("@")
+            binding.tvHeaderName.text = emailPrefix.replaceFirstChar { it.uppercase() }
+            binding.tvHeaderEmail.text = user.email
+        }
     }
 
     private fun fetchUserData() {
@@ -65,25 +124,49 @@ class ProfileDashboardActivity : AppCompatActivity() {
 
     private fun loadProfileDataFromLocal() {
         val profile = sharedPref.getUserProfile()
-        profile?.let {
-            // Map UserProfile to UI directly since we have separate models
-            binding.tvHeaderName.text = it.name.ifEmpty { "User Name" }
-            binding.tvHeaderEmail.text = it.email
+        if (profile != null) {
+            // Update header name and email
+            if (profile.name.isNotEmpty()) {
+                binding.tvHeaderName.text = profile.name
+            }
+            if (profile.email.isNotEmpty()) {
+                binding.tvHeaderEmail.text = profile.email
+            }
             
-            binding.etName.setText(it.name)
-            binding.etPhone.setText(it.phone)
-            binding.etAge.setText(it.age)
-            binding.etNativeLocation.setText(it.city) // Mapping city to Native Location as fallback or primary
-            binding.etFatherName.setText(it.fatherName)
-            binding.etMotherName.setText(it.motherName)
-            binding.etOccupation.setText(it.occupation)
+            // Update form fields
+            binding.etName.setText(profile.name)
+            binding.etPhone.setText(profile.phone)
+            binding.etAge.setText(profile.age)
+            binding.etNativeLocation.setText(profile.city)
+            binding.etFatherName.setText(profile.fatherName)
+            binding.etMotherName.setText(profile.motherName)
+            binding.etOccupation.setText(profile.occupation)
+        } else {
+            // If no profile data, try to get user name from Firebase Auth
+            val user = auth.currentUser
+            if (user != null) {
+                user.displayName?.let { name ->
+                    if (name.isNotEmpty()) {
+                        binding.tvHeaderName.text = name
+                    }
+                }
+                user.email?.let { email ->
+                    binding.tvHeaderEmail.text = email
+                }
+            }
         }
     }
 
     private fun updateUI(user: com.project.safety.models.User) {
-        binding.tvHeaderName.text = user.name.ifEmpty { "User Name" }
-        binding.tvHeaderEmail.text = user.email
+        // Update header with user name
+        if (user.name.isNotEmpty()) {
+            binding.tvHeaderName.text = user.name
+        }
+        if (user.email.isNotEmpty()) {
+            binding.tvHeaderEmail.text = user.email
+        }
         
+        // Update form fields
         binding.etName.setText(user.name)
         binding.etPhone.setText(user.phone)
         binding.etAge.setText(user.age)
@@ -123,6 +206,10 @@ class ProfileDashboardActivity : AppCompatActivity() {
 
         binding.btnSave.setOnClickListener {
             saveProfile()
+        }
+
+        binding.fabEditProfileImage.setOnClickListener {
+            showImagePickerDialog()
         }
     }
 
@@ -247,5 +334,168 @@ class ProfileDashboardActivity : AppCompatActivity() {
     private fun setInputsEnabled(enabled: Boolean) {
         binding.btnSave.isEnabled = enabled
         binding.btnCancel.isEnabled = enabled
+    }
+
+    private fun showImagePickerDialog() {
+        val options = arrayOf("Take Photo", "Choose from Gallery", "Remove Photo")
+        AlertDialog.Builder(this)
+            .setTitle("Profile Picture")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> checkCameraPermissionAndOpen()
+                    1 -> openGallery()
+                    2 -> removeProfileImage()
+                }
+            }
+            .show()
+    }
+
+    private fun checkCameraPermissionAndOpen() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_CODE)
+        } else {
+            openCamera()
+        }
+    }
+
+    private fun openCamera() {
+        try {
+            val photoFile = File(getExternalFilesDir(null), "profile_${System.currentTimeMillis()}.jpg")
+            currentPhotoPath = photoFile.absolutePath
+            
+            val photoUri = FileProvider.getUriForFile(
+                this,
+                "${packageName}.fileprovider",
+                photoFile
+            )
+            
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+            startActivityForResult(intent, CAMERA_REQUEST)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Error opening camera: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openGallery() {
+        val intent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        startActivityForResult(intent, GALLERY_REQUEST)
+    }
+
+    private fun removeProfileImage() {
+        // Reset to default image
+        binding.ivProfileImage.setImageResource(R.drawable.ic_contacts)
+        binding.ivProfileImage.setPadding(20, 20, 20, 20)
+        binding.ivProfileImage.setColorFilter(ContextCompat.getColor(this, R.color.primary))
+        
+        selectedImageUri = null
+        currentPhotoPath = null
+        
+        // Save empty path to preferences
+        sharedPref.saveProfileImagePath("")
+        
+        Toast.makeText(this, "Profile picture removed", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun setupDefaultProfileImage() {
+        // Set default icon with padding and tint
+        binding.ivProfileImage.setImageResource(R.drawable.ic_contacts)
+        binding.ivProfileImage.setPadding(20, 20, 20, 20)
+        binding.ivProfileImage.setColorFilter(ContextCompat.getColor(this, R.color.primary))
+    }
+
+    private fun loadProfileImage() {
+        val savedImagePath = sharedPref.getProfileImagePath()
+        if (!savedImagePath.isNullOrEmpty()) {
+            val file = File(savedImagePath)
+            if (file.exists()) {
+                try {
+                    val bitmap = BitmapFactory.decodeFile(savedImagePath)
+                    if (bitmap != null) {
+                        binding.ivProfileImage.setImageBitmap(bitmap)
+                        binding.ivProfileImage.setPadding(0, 0, 0, 0)
+                        binding.ivProfileImage.clearColorFilter()
+                    } else {
+                        setupDefaultProfileImage()
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    setupDefaultProfileImage()
+                }
+            } else {
+                setupDefaultProfileImage()
+            }
+        } else {
+            setupDefaultProfileImage()
+        }
+    }
+
+    private fun saveProfileImageToLocal(uri: Uri) {
+        try {
+            val inputStream = contentResolver.openInputStream(uri)
+            if (inputStream == null) {
+                Toast.makeText(this, "Failed to read image", Toast.LENGTH_SHORT).show()
+                return
+            }
+            
+            val photoFile = File(getExternalFilesDir(null), "profile_image.jpg")
+            val outputStream = FileOutputStream(photoFile)
+            
+            inputStream.copyTo(outputStream)
+            inputStream.close()
+            outputStream.close()
+            
+            currentPhotoPath = photoFile.absolutePath
+            sharedPref.saveProfileImagePath(currentPhotoPath!!)
+            
+            // Load and display the image immediately
+            val bitmap = BitmapFactory.decodeFile(currentPhotoPath)
+            if (bitmap != null) {
+                binding.ivProfileImage.setImageBitmap(bitmap)
+                binding.ivProfileImage.setPadding(0, 0, 0, 0)
+                binding.ivProfileImage.clearColorFilter()
+                Toast.makeText(this, "Profile picture updated", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Failed to load image", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Toast.makeText(this, "Failed to save image: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        
+        if (resultCode == RESULT_OK) {
+            when (requestCode) {
+                CAMERA_REQUEST -> {
+                    currentPhotoPath?.let { path ->
+                        val file = File(path)
+                        if (file.exists()) {
+                            selectedImageUri = Uri.fromFile(file)
+                            saveProfileImageToLocal(selectedImageUri!!)
+                        }
+                    }
+                }
+                GALLERY_REQUEST -> {
+                    data?.data?.let { uri ->
+                        selectedImageUri = uri
+                        saveProfileImageToLocal(uri)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == CAMERA_PERMISSION_CODE) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                openCamera()
+            } else {
+                Toast.makeText(this, "Camera permission required", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 }
